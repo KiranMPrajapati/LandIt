@@ -1,0 +1,201 @@
+#!/usr/bin/env node
+/**
+ * openai-eval.mjs — OpenAI-powered Job Offer Evaluator for career-ops
+ */
+
+import { readFileSync, existsSync, writeFileSync, mkdirSync, readdirSync } from 'fs';
+import { join, dirname } from 'path';
+import { fileURLToPath } from 'url';
+
+// ---------------------------------------------------------------------------
+// Bootstrap: load .env before anything else
+// ---------------------------------------------------------------------------
+try {
+  const { config } = await import('dotenv');
+  config();
+} catch {
+  // dotenv is optional
+}
+
+import OpenAI from 'openai';
+
+// ---------------------------------------------------------------------------
+// Paths
+// ---------------------------------------------------------------------------
+const ROOT = dirname(fileURLToPath(import.meta.url));
+
+const PATHS = {
+  shared:   join(ROOT, 'modes', '_shared.md'),
+  oferta:   join(ROOT, 'modes', 'oferta.md'),
+  cv:       join(ROOT, 'cv.md'),
+  reports:  join(ROOT, 'reports'),
+  tracker:  join(ROOT, 'data', 'applications.md'),
+};
+
+// ---------------------------------------------------------------------------
+// CLI argument parsing
+// ---------------------------------------------------------------------------
+const args = process.argv.slice(2);
+
+let jdText = '';
+let modelName = process.env.OPENAI_MODEL || 'gpt-4o';
+let saveReport = true;
+
+for (let i = 0; i < args.length; i++) {
+  if (args[i] === '--file' && args[i + 1]) {
+    const filePath = args[++i];
+    if (!existsSync(filePath)) {
+      console.error(`❌  File not found: ${filePath}`);
+      process.exit(1);
+    }
+    jdText = readFileSync(filePath, 'utf-8').trim();
+  } else if (args[i] === '--model' && args[i + 1]) {
+    modelName = args[++i];
+  } else if (args[i] === '--no-save') {
+    saveReport = false;
+  } else if (!args[i].startsWith('--')) {
+    jdText += (jdText ? '\n' : '') + args[i];
+  }
+}
+
+if (!jdText) {
+  console.error('❌  No Job Description provided.');
+  process.exit(1);
+}
+
+// ---------------------------------------------------------------------------
+// Validate environment
+// ---------------------------------------------------------------------------
+const apiKey = process.env.OPENAI_API_KEY;
+if (!apiKey) {
+  console.error('❌  OPENAI_API_KEY not found in .env');
+  process.exit(1);
+}
+
+// ---------------------------------------------------------------------------
+// File helpers
+// ---------------------------------------------------------------------------
+function readFile(path, label) {
+  if (!existsSync(path)) {
+    console.warn(`⚠️   ${label} not found at: ${path}`);
+    return `[${label} not found — skipping]`;
+  }
+  return readFileSync(path, 'utf-8').trim();
+}
+
+function nextReportNumber() {
+  if (!existsSync(PATHS.reports)) return '001';
+  const files = readdirSync(PATHS.reports)
+    .filter(f => /^\d{3}-/.test(f))
+    .map(f => parseInt(f.slice(0, 3)))
+    .filter(n => !isNaN(n));
+  if (files.length === 0) return '001';
+  return String(Math.max(...files) + 1).padStart(3, '0');
+}
+
+// ---------------------------------------------------------------------------
+// Load context files
+// ---------------------------------------------------------------------------
+console.log('\n📂  Loading context files...');
+
+const sharedContext  = readFile(PATHS.shared,   'modes/_shared.md');
+const ofertaLogic    = readFile(PATHS.oferta,   'modes/oferta.md');
+const cvContent      = readFile(PATHS.cv,       'cv.md');
+
+// ---------------------------------------------------------------------------
+// Build the system prompt
+// ---------------------------------------------------------------------------
+const systemPrompt = `You are career-ops, an AI-powered job search assistant.
+You evaluate job offers against the user's CV using a structured A-G scoring system.
+
+Your evaluation methodology is defined below. Follow it exactly.
+
+═══════════════════════════════════════════════════════
+SYSTEM CONTEXT (_shared.md)
+═══════════════════════════════════════════════════════
+${sharedContext}
+
+═══════════════════════════════════════════════════════
+EVALUATION MODE (oferta.md)
+═══════════════════════════════════════════════════════
+${ofertaLogic}
+
+═══════════════════════════════════════════════════════
+CANDIDATE RESUME (cv.md)
+═══════════════════════════════════════════════════════
+${cvContent}
+
+═══════════════════════════════════════════════════════
+IMPORTANT OPERATING RULES
+═══════════════════════════════════════════════════════
+1. You do NOT have access to WebSearch or Playwright.
+2. Generate Blocks A through G in full.
+3. At the end, output this summary block:
+
+---SCORE_SUMMARY---
+COMPANY: <company name>
+ROLE: <role title>
+SCORE: <global score as decimal, e.g. 3.8>
+ARCHETYPE: <detected archetype>
+LEGITIMACY: <High Confidence | Proceed with Caution | Suspicious>
+---END_SUMMARY---
+`;
+
+// ---------------------------------------------------------------------------
+// Call OpenAI API
+// ---------------------------------------------------------------------------
+console.log(`🤖  Calling OpenAI (${modelName})...\n`);
+
+const openai = new OpenAI({ apiKey });
+
+let evaluationText;
+try {
+  const response = await openai.chat.completions.create({
+    model: modelName,
+    messages: [
+      { role: "system", content: systemPrompt },
+      { role: "user", content: `JOB DESCRIPTION TO EVALUATE:\n\n${jdText}` }
+    ],
+    temperature: 0.4,
+  });
+  evaluationText = response.choices[0].message.content;
+} catch (err) {
+  console.error('❌  OpenAI API error:', err.message);
+  process.exit(1);
+}
+
+console.log(evaluationText);
+
+// ---------------------------------------------------------------------------
+// Save report
+// ---------------------------------------------------------------------------
+if (saveReport) {
+  const summaryMatch = evaluationText.match(/---SCORE_SUMMARY---\s*([\s\S]*?)---END_SUMMARY---/);
+  let company = 'unknown', role = 'unknown', score = '?', archetype = 'unknown', legitimacy = 'unknown';
+
+  if (summaryMatch) {
+    const block = summaryMatch[1];
+    const extract = (key) => {
+      const m = block.match(new RegExp(`${key}:\\s*(.+)`));
+      return m ? m[1].trim() : 'unknown';
+    };
+    company = extract('COMPANY');
+    role = extract('ROLE');
+    score = extract('SCORE');
+    archetype = extract('ARCHETYPE');
+    legitimacy = extract('LEGITIMACY');
+  }
+
+  if (!existsSync(PATHS.reports)) mkdirSync(PATHS.reports, { recursive: true });
+
+  const num = nextReportNumber();
+  const today = new Date().toISOString().split('T')[0];
+  const companySlug = company.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+  const filename = `${num}-${companySlug}-${today}.md`;
+  const reportPath = join(PATHS.reports, filename);
+
+  const reportContent = `# Evaluation: ${company} — ${role}\n\n**Date:** ${today}\n**Archetype:** ${archetype}\n**Score:** ${score}/5\n**Legitimacy:** ${legitimacy}\n**Tool:** OpenAI (${modelName})\n\n---\n\n${evaluationText.replace(/---SCORE_SUMMARY---[\s\S]*?---END_SUMMARY---/, '').trim()}\n`;
+
+  writeFileSync(reportPath, reportContent, 'utf-8');
+  console.log(`\n✅  Report saved: reports/${filename}`);
+}

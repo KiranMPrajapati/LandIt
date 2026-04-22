@@ -25,6 +25,8 @@ modes/_profile.md
 
 # Secrets (never commit — use .env.example as template)
 .env
+venv/
+dashboard/go1.25.7.linux-amd64.tar.gz
 
 # Generated
 .resolved-prompt-*

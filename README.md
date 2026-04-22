@@ -83,7 +83,7 @@ Built by someone who used it to evaluate 740+ job offers, generate 100+ tailored
 # 1. Clone and install
 git clone https://github.com/santifer/career-ops.git
 cd career-ops && npm install
-npx playwright install chromium   # Required for PDF generation
+npx playwright install chromium   # Required for JD fetching and PDF generation
 
 # 2. Check setup
 npm run doctor                     # Validates all prerequisites
@@ -111,6 +111,80 @@ claude   # Open Claude Code in this directory
 > **The system is designed to be customized by Claude itself.** Modes, archetypes, scoring weights, negotiation scripts -- just ask Claude to change them. It reads the same files it uses, so it knows exactly what to edit.
 
 See [docs/SETUP.md](docs/SETUP.md) for the full setup guide.
+
+---
+
+## 🖥️ Command Center Dashboard (Web UI)
+
+A local web dashboard lets you evaluate jobs, upload your CV, and track applications — all from a clean browser UI.
+
+### Prerequisites
+
+| Tool | Version |
+|------|---------|
+| Node.js | 18+ |
+| Python | 3.10+ |
+| npm | 9+ |
+| OpenAI API Key | [Get one here](https://platform.openai.com/api-keys) |
+
+### Setup
+
+```bash
+# 1. Install Node dependencies (from project root)
+npm install
+npx playwright install chromium
+
+# 2. Set up Python virtual environment for the backend bridge
+python3 -m venv venv
+./venv/bin/pip install fastapi "uvicorn[standard]" websockets pypdf python-docx python-multipart
+
+# 3. Install frontend dependencies
+cd ui && npm install && cd ..
+
+# 4. Create your .env file
+cp .env.example .env
+```
+
+Edit `.env` and set:
+```env
+OPENAI_API_KEY=sk-proj-...        # Required for job evaluation
+OPENAI_MODEL=gpt-4o               # Optional, defaults to gpt-4o
+```
+
+### Running
+
+Open **two terminal windows**:
+
+**Terminal 1 — Backend API bridge:**
+```bash
+./venv/bin/python bridge.py
+# → Running on http://localhost:8000
+```
+
+**Terminal 2 — Frontend dev server:**
+```bash
+cd ui && npm run dev
+# → Running on http://localhost:5173
+```
+
+Then open **http://localhost:5173** in your browser.
+
+### Using the Dashboard
+
+| Step | What to do |
+|------|-----------|
+| 1 | Go to the **Evaluate** tab |
+| 2 | Upload your CV (drag & drop PDF, Word, or Markdown) |
+| 3 | Paste a job posting URL |
+| 4 | Click **Analyze Job** |
+| 5 | Watch live logs stream and the result card appear |
+| 6 | Switch to **History** to see all past evaluations |
+
+> **Supported CV formats:** PDF, `.docx`, `.md`, `.txt`
+
+> **Supported job portals:** Any public URL. Pages that require login (e.g. LinkedIn) may not extract correctly — paste the JD text directly in that case.
+
+---
 
 ## Gemini CLI Integration
 
